@@ -60,10 +60,21 @@ pub trait Dsa {
 
     fn keypair() -> Result<(Self::PublicKey, Self::SecretKey), CryptoError>;
 
-    /// Returns a signature of exactly [`Dsa::SIGNATURE_BYTES`] bytes.
-    fn sign(message: &[u8], sk: &Self::SecretKey) -> Result<Vec<u8>, CryptoError>;
+    /// Longest context string accepted by [`Dsa::sign`] and [`Dsa::verify`].
+    const MAX_CONTEXT_BYTES: usize;
 
-    fn verify(message: &[u8], signature: &[u8], pk: &Self::PublicKey) -> Result<(), CryptoError>;
+    /// Returns a signature of exactly [`Dsa::SIGNATURE_BYTES`] bytes.
+    ///
+    /// `context` separates signatures made for different purposes: a signature
+    /// only verifies under the context it was made with.
+    fn sign(message: &[u8], context: &[u8], sk: &Self::SecretKey) -> Result<Vec<u8>, CryptoError>;
+
+    fn verify(
+        message: &[u8],
+        context: &[u8],
+        signature: &[u8],
+        pk: &Self::PublicKey,
+    ) -> Result<(), CryptoError>;
 
     fn public_key_to_bytes(pk: &Self::PublicKey) -> Vec<u8>;
     fn public_key_from_bytes(bytes: &[u8]) -> Result<Self::PublicKey, CryptoError>;
@@ -101,13 +112,34 @@ mod tests {
     #[test]
     fn signing_is_hedged() {
         let (pk, sk) = MlDsa87::keypair().unwrap();
-        let first = MlDsa87::sign(b"message", &sk).unwrap();
-        let second = MlDsa87::sign(b"message", &sk).unwrap();
+        let first = MlDsa87::sign(b"message", b"ctx", &sk).unwrap();
+        let second = MlDsa87::sign(b"message", b"ctx", &sk).unwrap();
 
         assert_ne!(first, second);
         assert_eq!(first.len(), MlDsa87::SIGNATURE_BYTES);
-        MlDsa87::verify(b"message", &first, &pk).unwrap();
-        MlDsa87::verify(b"message", &second, &pk).unwrap();
-        assert!(MlDsa87::verify(b"other message", &first, &pk).is_err());
+        MlDsa87::verify(b"message", b"ctx", &first, &pk).unwrap();
+        MlDsa87::verify(b"message", b"ctx", &second, &pk).unwrap();
+        assert!(MlDsa87::verify(b"other message", b"ctx", &first, &pk).is_err());
+    }
+
+    /// A signature made under one context must not verify under another.
+    #[test]
+    fn context_separates_signatures() {
+        let (pk, sk) = MlDsa87::keypair().unwrap();
+        let signature = MlDsa87::sign(b"message", b"purpose-a", &sk).unwrap();
+
+        MlDsa87::verify(b"message", b"purpose-a", &signature, &pk).unwrap();
+        assert!(MlDsa87::verify(b"message", b"purpose-b", &signature, &pk).is_err());
+        assert!(MlDsa87::verify(b"message", b"", &signature, &pk).is_err());
+    }
+
+    #[test]
+    fn oversized_context_is_an_error() {
+        let (pk, sk) = MlDsa87::keypair().unwrap();
+        let context = vec![0u8; MlDsa87::MAX_CONTEXT_BYTES + 1];
+        let signature = MlDsa87::sign(b"message", b"", &sk).unwrap();
+
+        assert!(MlDsa87::sign(b"message", &context, &sk).is_err());
+        assert!(MlDsa87::verify(b"message", &context, &signature, &pk).is_err());
     }
 }

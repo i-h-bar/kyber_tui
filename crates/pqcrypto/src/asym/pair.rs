@@ -9,6 +9,12 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
+/// FIPS 204 context string for signatures over an [`EncryptedMessage`].
+///
+/// Domain-separates these signatures from any other signature made with the
+/// same key. Bump the version if the signed layout changes.
+pub const MESSAGE_SIGNATURE_CONTEXT: &[u8] = b"kyber_tui/encrypted-message/v1";
+
 #[derive(Error, Debug)]
 pub enum CryptoError {
     #[error("keypair generation failed")]
@@ -77,8 +83,13 @@ impl<K: Kem, S: Dsa> KeyPair<K, S> {
             .encrypt(Nonce::from_slice(&nonce), plaintext)
             .map_err(|_| CryptoError::EncryptionFailed)?;
 
+        let signature = S::sign(
+            &signed_transcript(&kem_ciphertext, &nonce, &aes_ciphertext),
+            MESSAGE_SIGNATURE_CONTEXT,
+            self.secret.signing(),
+        )?;
         // `signature || aes_ciphertext`; split again in `verify_and_decrypt`.
-        let mut signed_ciphertext = S::sign(&aes_ciphertext, self.secret.signing())?;
+        let mut signed_ciphertext = signature;
         signed_ciphertext.extend_from_slice(&aes_ciphertext);
 
         Ok((
@@ -137,13 +148,27 @@ impl<K: Kem, S: Dsa> KeyPair<K, S> {
             .signed_ciphertext
             .split_at_checked(S::SIGNATURE_BYTES)
             .ok_or(CryptoError::VerificationFailed)?;
-        S::verify(aes_ciphertext, signature, sender.signing())?;
+        S::verify(
+            &signed_transcript(&msg.kem_ciphertext, &msg.nonce, aes_ciphertext),
+            MESSAGE_SIGNATURE_CONTEXT,
+            signature,
+            sender.signing(),
+        )?;
 
         Aes256Gcm::new_from_slice(shared_secret)
             .map_err(|_| CryptoError::DecryptionFailed)?
             .decrypt(Nonce::from_slice(&msg.nonce), aes_ciphertext)
             .map_err(|_| CryptoError::DecryptionFailed)
     }
+}
+
+/// The bytes a message's signature covers: `kem_ciphertext || nonce || aes_ciphertext`.
+///
+/// Covering every field means none can be swapped without invalidating the
+/// signature. `kem_ciphertext` and `nonce` have fixed lengths for a given scheme,
+/// so the concatenation is unambiguous.
+fn signed_transcript(kem_ciphertext: &[u8], nonce: &[u8], aes_ciphertext: &[u8]) -> Vec<u8> {
+    [kem_ciphertext, nonce, aes_ciphertext].concat()
 }
 
 impl<K: Kem, S: Dsa> TryToBytes for KeyPair<K, S> {
@@ -247,6 +272,25 @@ mod tests {
             tampered.signed_ciphertext[index] ^= 1;
             assert!(matches!(
                 bob.decrypt_raw(&tampered, &alice.public),
+                Err(CryptoError::VerificationFailed)
+            ));
+        }
+
+        // Swapping in another KEM ciphertext or nonce breaks the signature,
+        // before decapsulation or AES-GCM ever see it.
+        let mut other_kem = msg.clone();
+        other_kem.kem_ciphertext[0] ^= 1;
+        let mut other_nonce = msg.clone();
+        other_nonce.nonce[0] ^= 1;
+        for tampered in [other_kem, other_nonce] {
+            let secret = bob.secret.kem();
+            let shared = DefaultKem::decapsulate(&msg.kem_ciphertext, secret).unwrap();
+            assert!(matches!(
+                KeyPair::<DefaultKem, DefaultDsa>::verify_and_decrypt(
+                    &tampered,
+                    &shared,
+                    &alice.public
+                ),
                 Err(CryptoError::VerificationFailed)
             ));
         }

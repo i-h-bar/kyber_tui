@@ -3,7 +3,7 @@ use crate::asym::CryptoError;
 use getrandom::SysRng;
 use ml_dsa::signature::Keypair as _;
 use ml_dsa::{
-    EncodedSignature, Generate, KeyExport, KeyInit, KeySizeUser, Signature, SigningKey, Verifier,
+    EncodedSignature, Generate, KeyExport, KeyInit, KeySizeUser, Signature, SigningKey,
     VerifyingKey,
 };
 
@@ -34,24 +34,35 @@ macro_rules! ml_dsa {
                 Ok((sk.verifying_key(), sk))
             }
 
-            fn sign(message: &[u8], sk: &Self::SecretKey) -> Result<Vec<u8>, CryptoError> {
-                // Empty context string, matching `Verifier::verify`.
+            /// FIPS 204 caps context strings at 255 bytes.
+            const MAX_CONTEXT_BYTES: usize = 255;
+
+            fn sign(
+                message: &[u8],
+                context: &[u8],
+                sk: &Self::SecretKey,
+            ) -> Result<Vec<u8>, CryptoError> {
                 let signature: Signature<$params> = sk
                     .expanded_key()
-                    .sign_randomized(message, &[], &mut SysRng)
+                    .sign_randomized(message, context, &mut SysRng)
                     .map_err(|_| CryptoError::SigningFailed)?;
                 Ok(signature.encode().to_vec())
             }
 
             fn verify(
                 message: &[u8],
+                context: &[u8],
                 signature: &[u8],
                 pk: &Self::PublicKey,
             ) -> Result<(), CryptoError> {
                 let signature = Signature::<$params>::try_from(signature)
                     .map_err(|_| CryptoError::VerificationFailed)?;
-                pk.verify(message, &signature)
-                    .map_err(|_| CryptoError::VerificationFailed)
+                // Also returns false for a context over 255 bytes.
+                if pk.verify_with_context(message, context, &signature) {
+                    Ok(())
+                } else {
+                    Err(CryptoError::VerificationFailed)
+                }
             }
 
             fn public_key_to_bytes(pk: &Self::PublicKey) -> Vec<u8> {
