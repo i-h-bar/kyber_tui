@@ -1,6 +1,6 @@
 # Server identity: pinned post-quantum root key with online signing keys
 
-Spec 3 of 3. **Depends on [hybrid signatures](2026-12-07-hybrid-signature-design.md)** (the
+Spec 3 of 4. **Depends on [hybrid signatures](2026-12-07-hybrid-signature-design.md)** (the
 composite `Dsa`). It's compatible with, but independent of, the
 [hybrid KEM](2026-12-07-hybrid-kem-design.md).
 
@@ -140,7 +140,7 @@ The client sends `HandshakeRequest { pub_key }` as today. The server responds wi
 ```
 HandshakeResponse {
     public_key,            // server ephemeral session public key (as today)
-    token,                 // EncryptedMessage (as today)
+    token,                 // EncryptedMessage (as today; becomes `SessionGrant` under spec 4)
     online_cert,           // the certificate above, with the root signature
     handshake_signature,   // online key's signature over the transcript
 }
@@ -151,7 +151,7 @@ The online key signs the transcript under the context `b"kyber_tui/handshake/v1"
 ```
 transcript = H( client ephemeral public key (from the request)
              || server ephemeral public key
-             || encrypted token bytes
+             || encrypted token bytes (the encrypted `SessionGrant` once spec 4 lands)
              || online_cert bytes )
 ```
 

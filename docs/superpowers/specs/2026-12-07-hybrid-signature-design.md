@@ -1,7 +1,8 @@
 # Hybrid (composite) signatures: ML-DSA-87 + ECDSA P-384
 
-Spec 2 of 3. Related: [hybrid KEM](2026-12-07-hybrid-kem-design.md),
-[server identity](2026-12-07-server-identity-design.md). Spec 3 depends on this one: its server
+Spec 2 of 4. Related: [hybrid KEM](2026-12-07-hybrid-kem-design.md),
+[server identity](2026-12-07-server-identity-design.md),
+[request freshness](2026-12-07-request-freshness-design.md). Spec 3 depends on this one: its server
 identity key reuses the composite construction defined here.
 
 ## Intent

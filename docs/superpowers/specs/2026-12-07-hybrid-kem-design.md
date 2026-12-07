@@ -1,7 +1,8 @@
 # Hybrid KEM: P-384 + ML-KEM-1024 (extensible to HQC-256)
 
-Spec 1 of 3. Related: [hybrid signatures](2026-12-07-hybrid-signature-design.md),
-[server identity](2026-12-07-server-identity-design.md). This spec is independent of the other two.
+Spec 1 of 4. Related: [hybrid signatures](2026-12-07-hybrid-signature-design.md),
+[server identity](2026-12-07-server-identity-design.md),
+[request freshness](2026-12-07-request-freshness-design.md). This spec is independent of the other three.
 
 ## Intent
 
