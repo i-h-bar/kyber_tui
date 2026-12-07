@@ -1,7 +1,6 @@
 use crate::asym::CryptoError;
 use crate::scheme::{DefaultDsa, DefaultKem, Dsa, Kem};
 use crate::traits::{TryFromBytes, TryToBytes, deserialize_bytes, serialize_bytes};
-use pqcrypto_traits::{kem::SecretKey as _, sign::SecretKey as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Secret half of a [`KeyPair`](crate::asym::KeyPair).
@@ -39,8 +38,8 @@ impl<K: Kem, S: Dsa> Secret<K, S> {
 impl<K: Kem, S: Dsa> TryToBytes for Secret<K, S> {
     fn to_bytes(&self) -> Result<Vec<u8>, CryptoError> {
         let mut buf = Vec::with_capacity(Self::SIZE);
-        buf.extend_from_slice(self.kem.as_bytes());
-        buf.extend_from_slice(self.signing.as_bytes());
+        buf.extend_from_slice(&K::secret_key_to_bytes(&self.kem));
+        buf.extend_from_slice(&S::secret_key_to_bytes(&self.signing));
         Ok(buf)
     }
 }
@@ -52,13 +51,8 @@ impl<K: Kem, S: Dsa> TryFromBytes for Secret<K, S> {
         }
         let (kem, signing) = bytes.split_at(K::SECRET_KEY_BYTES);
         Ok(Self {
-            kem: Box::new(
-                K::SecretKey::from_bytes(kem).map_err(|_| CryptoError::DeserialisationFailed)?,
-            ),
-            signing: Box::new(
-                S::SecretKey::from_bytes(signing)
-                    .map_err(|_| CryptoError::DeserialisationFailed)?,
-            ),
+            kem: Box::new(K::secret_key_from_bytes(kem)?),
+            signing: Box::new(S::secret_key_from_bytes(signing)?),
         })
     }
 }

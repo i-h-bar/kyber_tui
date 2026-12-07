@@ -1,33 +1,75 @@
 use super::Dsa;
 use crate::asym::CryptoError;
-use pqcrypto_mldsa::{mldsa44, mldsa65, mldsa87};
-use pqcrypto_traits::sign::SignedMessage as _;
+use getrandom::SysRng;
+use ml_dsa::signature::Keypair as _;
+use ml_dsa::{
+    EncodedSignature, Generate, KeyExport, KeyInit, KeySizeUser, Signature, SigningKey, Verifier,
+    VerifyingKey,
+};
 
 macro_rules! ml_dsa {
-    ($name:ident, $module:ident, $doc:literal) => {
+    ($name:ident, $params:ty, $doc:literal) => {
         #[doc = $doc]
+        ///
+        /// Signs with the hedged (randomized) ML-DSA variant, the FIPS 204 default:
+        /// fresh OS randomness per signature defends against fault-injection and
+        /// side-channel attacks on the signer.
         #[derive(Clone, Copy, Debug, Default)]
         pub struct $name;
 
         impl Dsa for $name {
-            type PublicKey = $module::PublicKey;
-            type SecretKey = $module::SecretKey;
+            type PublicKey = VerifyingKey<$params>;
+            /// Stored as the 32-byte FIPS 204 seed.
+            type SecretKey = SigningKey<$params>;
 
-            const PUBLIC_KEY_BYTES: usize = $module::public_key_bytes();
-            const SECRET_KEY_BYTES: usize = $module::secret_key_bytes();
+            const PUBLIC_KEY_BYTES: usize =
+                <<Self::PublicKey as KeySizeUser>::KeySize as ml_dsa::common::typenum::Unsigned>::USIZE;
+            const SECRET_KEY_BYTES: usize =
+                <<Self::SecretKey as KeySizeUser>::KeySize as ml_dsa::common::typenum::Unsigned>::USIZE;
+            // `EncodedSignature` is a byte array, so its size is its length.
+            const SIGNATURE_BYTES: usize = size_of::<EncodedSignature<$params>>();
 
-            fn keypair() -> (Self::PublicKey, Self::SecretKey) {
-                $module::keypair()
+            fn keypair() -> Result<(Self::PublicKey, Self::SecretKey), CryptoError> {
+                let sk = Self::SecretKey::try_generate().map_err(|_| CryptoError::GenerationFailed)?;
+                Ok((sk.verifying_key(), sk))
             }
 
-            fn sign(message: &[u8], sk: &Self::SecretKey) -> Vec<u8> {
-                $module::sign(message, sk).as_bytes().to_vec()
+            fn sign(message: &[u8], sk: &Self::SecretKey) -> Result<Vec<u8>, CryptoError> {
+                // Empty context string, matching `Verifier::verify`.
+                let signature: Signature<$params> = sk
+                    .expanded_key()
+                    .sign_randomized(message, &[], &mut SysRng)
+                    .map_err(|_| CryptoError::SigningFailed)?;
+                Ok(signature.encode().to_vec())
             }
 
-            fn open(signed_message: &[u8], pk: &Self::PublicKey) -> Result<Vec<u8>, CryptoError> {
-                let signed_message = $module::SignedMessage::from_bytes(signed_message)
-                    .map_err(|_| CryptoError::DeserialisationFailed)?;
-                $module::open(&signed_message, pk).map_err(|_| CryptoError::VerificationFailed)
+            fn verify(
+                message: &[u8],
+                signature: &[u8],
+                pk: &Self::PublicKey,
+            ) -> Result<(), CryptoError> {
+                let signature = Signature::<$params>::try_from(signature)
+                    .map_err(|_| CryptoError::VerificationFailed)?;
+                pk.verify(message, &signature)
+                    .map_err(|_| CryptoError::VerificationFailed)
+            }
+
+            fn public_key_to_bytes(pk: &Self::PublicKey) -> Vec<u8> {
+                pk.to_bytes().to_vec()
+            }
+
+            fn public_key_from_bytes(bytes: &[u8]) -> Result<Self::PublicKey, CryptoError> {
+                Self::PublicKey::new_from_slice(bytes)
+                    .map_err(|_| CryptoError::DeserialisationFailed)
+            }
+
+            fn secret_key_to_bytes(sk: &Self::SecretKey) -> Vec<u8> {
+                sk.to_bytes().to_vec()
+            }
+
+            fn secret_key_from_bytes(bytes: &[u8]) -> Result<Self::SecretKey, CryptoError> {
+                Self::SecretKey::new_from_slice(bytes)
+                    .map_err(|_| CryptoError::DeserialisationFailed)
             }
         }
     };
@@ -35,16 +77,16 @@ macro_rules! ml_dsa {
 
 ml_dsa!(
     MlDsa44,
-    mldsa44,
+    ml_dsa::MlDsa44,
     "ML-DSA-44 (FIPS 204, NIST security category 2)."
 );
 ml_dsa!(
     MlDsa65,
-    mldsa65,
+    ml_dsa::MlDsa65,
     "ML-DSA-65 (FIPS 204, NIST security category 3)."
 );
 ml_dsa!(
     MlDsa87,
-    mldsa87,
+    ml_dsa::MlDsa87,
     "ML-DSA-87 (FIPS 204, NIST security category 5)."
 );

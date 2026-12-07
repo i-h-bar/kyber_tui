@@ -9,7 +9,7 @@ workspace = true
 [dependencies]
 aes-gcm = "0.10"
 thiserror = "2.0.18"
-pqcrypto-traits = "0.3.5"
 serde = { version = "1.0.228", features = ["derive"] }
-pqcrypto-mlkem = "0.1.1"
-pqcrypto-mldsa = "0.1.2"
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
+ml-dsa = { version = "0.1", features = ["zeroize"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }

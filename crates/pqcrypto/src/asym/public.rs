@@ -1,12 +1,11 @@
 use crate::asym::CryptoError;
 use crate::scheme::{DefaultDsa, DefaultKem, Dsa, Kem};
 use crate::traits::{TryFromBytes, TryToBytes, deserialize_bytes, serialize_bytes};
-use pqcrypto_traits::{kem::PublicKey as _, sign::PublicKey as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Public half of a [`KeyPair`](crate::asym::KeyPair).
 ///
-/// Keys are boxed: ML-KEM/ML-DSA keys are kilobytes each and would otherwise
+/// Keys are boxed: ML-KEM/ML-DSA keys hold expanded matrices and are kilobytes each and would otherwise
 /// bloat every future and stack frame that holds one.
 ///
 /// Serialised as `kem_public_key || signing_public_key`.
@@ -41,8 +40,8 @@ impl<K: Kem, S: Dsa> Public<K, S> {
 impl<K: Kem, S: Dsa> TryToBytes for Public<K, S> {
     fn to_bytes(&self) -> Result<Vec<u8>, CryptoError> {
         let mut buf = Vec::with_capacity(Self::SIZE);
-        buf.extend_from_slice(self.kem.as_bytes());
-        buf.extend_from_slice(self.signing.as_bytes());
+        buf.extend_from_slice(&K::public_key_to_bytes(&self.kem));
+        buf.extend_from_slice(&S::public_key_to_bytes(&self.signing));
         Ok(buf)
     }
 }
@@ -54,13 +53,8 @@ impl<K: Kem, S: Dsa> TryFromBytes for Public<K, S> {
         }
         let (kem, signing) = bytes.split_at(K::PUBLIC_KEY_BYTES);
         Ok(Self {
-            kem: Box::new(
-                K::PublicKey::from_bytes(kem).map_err(|_| CryptoError::DeserialisationFailed)?,
-            ),
-            signing: Box::new(
-                S::PublicKey::from_bytes(signing)
-                    .map_err(|_| CryptoError::DeserialisationFailed)?,
-            ),
+            kem: Box::new(K::public_key_from_bytes(kem)?),
+            signing: Box::new(S::public_key_from_bytes(signing)?),
         })
     }
 }

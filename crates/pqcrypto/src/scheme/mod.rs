@@ -1,9 +1,9 @@
 //! Pluggable post-quantum primitives.
 //!
-//! [`Kem`] and [`Dsa`] wrap the free functions exposed by the `pqcrypto-*`
-//! crates so that the rest of this crate can be generic over the scheme in use.
-//! To change scheme, swap [`DefaultKem`] / [`DefaultDsa`] or name the scheme
-//! explicitly, e.g. `KeyPair<MlKem768, MlDsa65>`.
+//! [`Kem`] and [`Dsa`] wrap the underlying implementations (`RustCrypto`'s
+//! `ml-kem` and `ml-dsa`) so that the rest of this crate can be generic over
+//! the scheme in use. To change scheme, swap [`DefaultKem`] / [`DefaultDsa`] or
+//! name the scheme explicitly, e.g. `KeyPair<MlKem768, MlDsa65>`.
 
 mod mldsa;
 mod mlkem;
@@ -12,7 +12,6 @@ pub use mldsa::{MlDsa44, MlDsa65, MlDsa87};
 pub use mlkem::{MlKem512, MlKem768, MlKem1024};
 
 use crate::asym::CryptoError;
-use pqcrypto_traits::{kem, sign};
 
 /// Size of the shared secret produced by a [`Kem`]. Fixed at 32 bytes because
 /// it is used directly as an AES-256 key.
@@ -27,34 +26,88 @@ pub type DefaultDsa = MlDsa87;
 
 /// A key-encapsulation mechanism.
 pub trait Kem {
-    type PublicKey: kem::PublicKey + Clone;
-    type SecretKey: kem::SecretKey + Clone;
+    type PublicKey: Clone;
+    type SecretKey;
 
     const PUBLIC_KEY_BYTES: usize;
     const SECRET_KEY_BYTES: usize;
     const CIPHERTEXT_BYTES: usize;
 
-    fn keypair() -> (Self::PublicKey, Self::SecretKey);
+    fn keypair() -> Result<(Self::PublicKey, Self::SecretKey), CryptoError>;
 
     /// Returns the shared secret and the ciphertext to send to the key's owner.
     fn encapsulate(pk: &Self::PublicKey) -> Result<(SharedSecret, Vec<u8>), CryptoError>;
 
     fn decapsulate(ciphertext: &[u8], sk: &Self::SecretKey) -> Result<SharedSecret, CryptoError>;
+
+    fn public_key_to_bytes(pk: &Self::PublicKey) -> Vec<u8>;
+    fn public_key_from_bytes(bytes: &[u8]) -> Result<Self::PublicKey, CryptoError>;
+    fn secret_key_to_bytes(sk: &Self::SecretKey) -> Vec<u8>;
+    fn secret_key_from_bytes(bytes: &[u8]) -> Result<Self::SecretKey, CryptoError>;
 }
 
-/// A digital signature algorithm.
+/// A digital signature algorithm producing detached signatures.
+///
+/// Implementations should sign with fresh randomness (hedged signing) where
+/// the scheme supports it.
 pub trait Dsa {
-    type PublicKey: sign::PublicKey + Clone;
-    type SecretKey: sign::SecretKey + Clone;
+    type PublicKey: Clone;
+    type SecretKey;
 
     const PUBLIC_KEY_BYTES: usize;
     const SECRET_KEY_BYTES: usize;
+    const SIGNATURE_BYTES: usize;
 
-    fn keypair() -> (Self::PublicKey, Self::SecretKey);
+    fn keypair() -> Result<(Self::PublicKey, Self::SecretKey), CryptoError>;
 
-    /// Returns `message` with its signature attached.
-    fn sign(message: &[u8], sk: &Self::SecretKey) -> Vec<u8>;
+    /// Returns a signature of exactly [`Dsa::SIGNATURE_BYTES`] bytes.
+    fn sign(message: &[u8], sk: &Self::SecretKey) -> Result<Vec<u8>, CryptoError>;
 
-    /// Verifies a message produced by [`Dsa::sign`] and returns the original message.
-    fn open(signed_message: &[u8], pk: &Self::PublicKey) -> Result<Vec<u8>, CryptoError>;
+    fn verify(message: &[u8], signature: &[u8], pk: &Self::PublicKey) -> Result<(), CryptoError>;
+
+    fn public_key_to_bytes(pk: &Self::PublicKey) -> Vec<u8>;
+    fn public_key_from_bytes(bytes: &[u8]) -> Result<Self::PublicKey, CryptoError>;
+    fn secret_key_to_bytes(sk: &Self::SecretKey) -> Vec<u8>;
+    fn secret_key_from_bytes(bytes: &[u8]) -> Result<Self::SecretKey, CryptoError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pins the sizes to FIPS 203 / FIPS 204, guarding the type-level size
+    /// arithmetic in the scheme impls.
+    #[test]
+    fn sizes_match_fips() {
+        assert_eq!(MlKem512::PUBLIC_KEY_BYTES, 800);
+        assert_eq!(MlKem512::CIPHERTEXT_BYTES, 768);
+        assert_eq!(MlKem768::PUBLIC_KEY_BYTES, 1184);
+        assert_eq!(MlKem768::CIPHERTEXT_BYTES, 1088);
+        assert_eq!(MlKem1024::PUBLIC_KEY_BYTES, 1568);
+        assert_eq!(MlKem1024::CIPHERTEXT_BYTES, 1568);
+        assert_eq!(MlKem1024::SECRET_KEY_BYTES, 64);
+
+        assert_eq!(MlDsa44::PUBLIC_KEY_BYTES, 1312);
+        assert_eq!(MlDsa44::SIGNATURE_BYTES, 2420);
+        assert_eq!(MlDsa65::PUBLIC_KEY_BYTES, 1952);
+        assert_eq!(MlDsa65::SIGNATURE_BYTES, 3309);
+        assert_eq!(MlDsa87::PUBLIC_KEY_BYTES, 2592);
+        assert_eq!(MlDsa87::SIGNATURE_BYTES, 4627);
+        assert_eq!(MlDsa87::SECRET_KEY_BYTES, 32);
+    }
+
+    /// Hedged signing: the same key and message must give a different, valid
+    /// signature each time.
+    #[test]
+    fn signing_is_hedged() {
+        let (pk, sk) = MlDsa87::keypair().unwrap();
+        let first = MlDsa87::sign(b"message", &sk).unwrap();
+        let second = MlDsa87::sign(b"message", &sk).unwrap();
+
+        assert_ne!(first, second);
+        assert_eq!(first.len(), MlDsa87::SIGNATURE_BYTES);
+        MlDsa87::verify(b"message", &first, &pk).unwrap();
+        MlDsa87::verify(b"message", &second, &pk).unwrap();
+        assert!(MlDsa87::verify(b"other message", &first, &pk).is_err());
+    }
 }

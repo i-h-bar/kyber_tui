@@ -21,6 +21,8 @@ pub enum CryptoError {
     EncryptionFailed,
     #[error("decryption failed")]
     DecryptionFailed,
+    #[error("signing failed")]
+    SigningFailed,
     #[error("signature verification failed")]
     VerificationFailed,
     #[error("deserialization failed")]
@@ -42,8 +44,8 @@ impl<K: Kem, S: Dsa> KeyPair<K, S> {
 
     /// Generate a fresh KEM + signing keypair.
     pub fn generate() -> Result<Self, CryptoError> {
-        let (kem_public, kem_secret) = K::keypair();
-        let (sign_public, sign_secret) = S::keypair();
+        let (kem_public, kem_secret) = K::keypair()?;
+        let (sign_public, sign_secret) = S::keypair()?;
 
         Ok(KeyPair {
             public: Public::new(kem_public, sign_public),
@@ -75,7 +77,9 @@ impl<K: Kem, S: Dsa> KeyPair<K, S> {
             .encrypt(Nonce::from_slice(&nonce), plaintext)
             .map_err(|_| CryptoError::EncryptionFailed)?;
 
-        let signed_ciphertext = S::sign(&aes_ciphertext, self.secret.signing());
+        // `signature || aes_ciphertext`; split again in `verify_and_decrypt`.
+        let mut signed_ciphertext = S::sign(&aes_ciphertext, self.secret.signing())?;
+        signed_ciphertext.extend_from_slice(&aes_ciphertext);
 
         Ok((
             EncryptedMessage::new(kem_ciphertext, nonce, signed_ciphertext)?,
@@ -129,11 +133,15 @@ impl<K: Kem, S: Dsa> KeyPair<K, S> {
         shared_secret: &SharedSecret,
         sender: &Public<K, S>,
     ) -> Result<Vec<u8>, CryptoError> {
-        let aes_ciphertext = S::open(&msg.signed_ciphertext, sender.signing())?;
+        let (signature, aes_ciphertext) = msg
+            .signed_ciphertext
+            .split_at_checked(S::SIGNATURE_BYTES)
+            .ok_or(CryptoError::VerificationFailed)?;
+        S::verify(aes_ciphertext, signature, sender.signing())?;
 
         Aes256Gcm::new_from_slice(shared_secret)
             .map_err(|_| CryptoError::DecryptionFailed)?
-            .decrypt(Nonce::from_slice(&msg.nonce), aes_ciphertext.as_ref())
+            .decrypt(Nonce::from_slice(&msg.nonce), aes_ciphertext)
             .map_err(|_| CryptoError::DecryptionFailed)
     }
 }
@@ -225,6 +233,30 @@ mod tests {
         let restored =
             KeyPair::<DefaultKem, DefaultDsa>::from_bytes(&pair.to_bytes().unwrap()).unwrap();
         assert_eq!(restored.to_bytes().unwrap(), pair.to_bytes().unwrap());
+    }
+
+    #[test]
+    fn tampered_message_is_rejected() {
+        let alice = KeyPair::<DefaultKem, DefaultDsa>::generate().unwrap();
+        let bob = KeyPair::<DefaultKem, DefaultDsa>::generate().unwrap();
+        let (msg, _) = alice.encrypt_raw(b"secret", &bob.public).unwrap();
+
+        // Flip a bit in the signature, then in the AES ciphertext after it.
+        for index in [0, DefaultDsa::SIGNATURE_BYTES] {
+            let mut tampered = msg.clone();
+            tampered.signed_ciphertext[index] ^= 1;
+            assert!(matches!(
+                bob.decrypt_raw(&tampered, &alice.public),
+                Err(CryptoError::VerificationFailed)
+            ));
+        }
+
+        // A signature with no ciphertext behind it is rejected, not a panic.
+        let mut truncated = msg.clone();
+        truncated
+            .signed_ciphertext
+            .truncate(DefaultDsa::SIGNATURE_BYTES - 1);
+        assert!(bob.decrypt_raw(&truncated, &alice.public).is_err());
     }
 
     #[test]
