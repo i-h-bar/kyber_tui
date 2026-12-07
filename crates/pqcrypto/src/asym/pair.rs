@@ -1,18 +1,13 @@
-use crate::EncryptedMessage;
-use crate::asym::public::{PUBLIC_KEY_SIZE, Public};
-use crate::asym::secret::{SECRET_KEY_SIZE, Secret};
-use crate::traits::{TryFromBytes, TryToBytes};
+use crate::asym::public::Public;
+use crate::asym::secret::Secret;
+use crate::scheme::{DefaultDsa, DefaultKem, Dsa, Kem, SharedSecret};
+use crate::traits::{TryFromBytes, TryToBytes, deserialize_bytes, serialize_bytes};
+use crate::{EncryptedMessage, NONCE_BYTES};
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{Aead, OsRng};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-use pqcrypto_dilithium::dilithium3;
-use pqcrypto_kyber::kyber512;
-use pqcrypto_traits::kem::{Ciphertext as KemCiphertext, SharedSecret as KemSharedSecret};
-use pqcrypto_traits::sign::SignedMessage;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
-
-pub const KEY_PAIR_SIZE: usize = SECRET_KEY_SIZE + PUBLIC_KEY_SIZE;
 
 #[derive(Error, Debug)]
 pub enum CryptoError {
@@ -34,17 +29,21 @@ pub enum CryptoError {
     SerializationFailed,
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct KeyPair {
-    pub public: Public,
-    secret: Secret,
+/// A KEM keypair plus a signing keypair.
+///
+/// Serialised as `public || secret`.
+pub struct KeyPair<K: Kem = DefaultKem, S: Dsa = DefaultDsa> {
+    pub public: Public<K, S>,
+    secret: Secret<K, S>,
 }
 
-impl KeyPair {
-    /// Generate a fresh Kyber KEM + Dilithium keypair.
+impl<K: Kem, S: Dsa> KeyPair<K, S> {
+    pub const SIZE: usize = Public::<K, S>::SIZE + Secret::<K, S>::SIZE;
+
+    /// Generate a fresh KEM + signing keypair.
     pub fn generate() -> Result<Self, CryptoError> {
-        let (kem_public, kem_secret) = kyber512::keypair();
-        let (sign_public, sign_secret) = dilithium3::keypair();
+        let (kem_public, kem_secret) = K::keypair();
+        let (sign_public, sign_secret) = S::keypair();
 
         Ok(KeyPair {
             public: Public::new(kem_public, sign_public),
@@ -56,8 +55,8 @@ impl KeyPair {
     pub fn encrypt_with_secret<T: TryToBytes>(
         &self,
         plaintext: &T,
-        recipient: &Public,
-    ) -> Result<(EncryptedMessage, [u8; 32]), CryptoError> {
+        recipient: &Public<K, S>,
+    ) -> Result<(EncryptedMessage<K>, SharedSecret), CryptoError> {
         self.encrypt_raw(plaintext.to_bytes()?.as_slice(), recipient)
     }
 
@@ -65,38 +64,21 @@ impl KeyPair {
     pub fn encrypt_raw(
         &self,
         plaintext: &[u8],
-        recipient: &Public,
-    ) -> Result<(EncryptedMessage, [u8; 32]), CryptoError> {
-        let mut rng = OsRng;
+        recipient: &Public<K, S>,
+    ) -> Result<(EncryptedMessage<K>, SharedSecret), CryptoError> {
+        let (shared_secret, kem_ciphertext) = K::encapsulate(recipient.kem())?;
 
-        let (shared_secret, kem_ciphertext) = kyber512::encapsulate(recipient.kem());
-        let shared_secret: [u8; 32] = shared_secret
-            .as_bytes()
-            .try_into()
-            .map_err(|_| CryptoError::EncapsulationFailed)?;
-        let kem_ciphertext: [u8; 768] = kem_ciphertext
-            .as_bytes()
-            .try_into()
-            .map_err(|_| CryptoError::EncapsulationFailed)?;
-
-        let cipher =
-            Aes256Gcm::new_from_slice(&shared_secret).map_err(|_| CryptoError::EncryptionFailed)?;
-        let mut nonce = [0u8; 12];
-        rng.fill_bytes(&mut nonce);
-        let aes_ciphertext = cipher
+        let mut nonce = [0u8; NONCE_BYTES];
+        OsRng.fill_bytes(&mut nonce);
+        let aes_ciphertext = Aes256Gcm::new_from_slice(&shared_secret)
+            .map_err(|_| CryptoError::EncryptionFailed)?
             .encrypt(Nonce::from_slice(&nonce), plaintext)
             .map_err(|_| CryptoError::EncryptionFailed)?;
 
-        let signed_ciphertext = dilithium3::sign(&aes_ciphertext, self.secret.signing())
-            .as_bytes()
-            .to_vec();
+        let signed_ciphertext = S::sign(&aes_ciphertext, self.secret.signing());
 
         Ok((
-            EncryptedMessage {
-                kem_ciphertext,
-                nonce,
-                signed_ciphertext,
-            },
+            EncryptedMessage::new(kem_ciphertext, nonce, signed_ciphertext)?,
             shared_secret,
         ))
     }
@@ -104,8 +86,8 @@ impl KeyPair {
     pub fn encrypt<T: TryToBytes>(
         &self,
         obj: &T,
-        recipient: &Public,
-    ) -> Result<EncryptedMessage, CryptoError> {
+        recipient: &Public<K, S>,
+    ) -> Result<EncryptedMessage<K>, CryptoError> {
         self.encrypt_raw(obj.to_bytes()?.as_slice(), recipient)
             .map(|(encrypted_message, _)| encrypted_message)
     }
@@ -113,33 +95,17 @@ impl KeyPair {
     /// Decrypt an `EncryptedMessage`, verifying it was signed by `sender`.
     pub fn decrypt_raw(
         &self,
-        msg: &EncryptedMessage,
-        sender: &Public,
+        msg: &EncryptedMessage<K>,
+        sender: &Public<K, S>,
     ) -> Result<Vec<u8>, CryptoError> {
-        let signed_message = SignedMessage::from_bytes(&msg.signed_ciphertext)
-            .map_err(|_| CryptoError::DeserialisationFailed)?;
-        let aes_ciphertext = dilithium3::open(&signed_message, sender.signing())
-            .map_err(|_| CryptoError::VerificationFailed)?;
-
-        let ct = kyber512::Ciphertext::from_bytes(&msg.kem_ciphertext)
-            .map_err(|_| CryptoError::DecapsulationFailed)?;
-        let shared_secret = kyber512::decapsulate(&ct, self.secret.kem());
-        let ss_bytes: [u8; 32] = shared_secret
-            .as_bytes()
-            .try_into()
-            .map_err(|_| CryptoError::DecapsulationFailed)?;
-
-        let cipher =
-            Aes256Gcm::new_from_slice(&ss_bytes).map_err(|_| CryptoError::DecryptionFailed)?;
-        cipher
-            .decrypt(Nonce::from_slice(&msg.nonce), aes_ciphertext.as_ref())
-            .map_err(|_| CryptoError::DecryptionFailed)
+        let shared_secret = K::decapsulate(&msg.kem_ciphertext, self.secret.kem())?;
+        Self::verify_and_decrypt(msg, &shared_secret, sender)
     }
 
     pub fn decrypt<T: TryFromBytes>(
         &self,
-        msg: &EncryptedMessage,
-        sender: &Public,
+        msg: &EncryptedMessage<K>,
+        sender: &Public<K, S>,
     ) -> Result<T, CryptoError> {
         let bytes = self.decrypt_raw(msg, sender)?;
 
@@ -148,21 +114,122 @@ impl KeyPair {
 
     pub fn decrypt_with_secret<T: TryFromBytes>(
         &self,
-        msg: &EncryptedMessage,
-        secret: &[u8; 32],
-        sender: &Public,
+        msg: &EncryptedMessage<K>,
+        secret: &SharedSecret,
+        sender: &Public<K, S>,
     ) -> Result<T, CryptoError> {
-        let signed_message = SignedMessage::from_bytes(&msg.signed_ciphertext)
-            .map_err(|_| CryptoError::DeserialisationFailed)?;
-        let aes_ciphertext = dilithium3::open(&signed_message, sender.signing())
-            .map_err(|_| CryptoError::VerificationFailed)?;
-
-        let cipher =
-            Aes256Gcm::new_from_slice(secret).map_err(|_| CryptoError::DecryptionFailed)?;
-        let bytes = cipher
-            .decrypt(Nonce::from_slice(&msg.nonce), aes_ciphertext.as_ref())
-            .map_err(|_| CryptoError::DecryptionFailed)?;
+        let bytes = Self::verify_and_decrypt(msg, secret, sender)?;
 
         T::from_bytes(&bytes).map_err(|_| CryptoError::DeserialisationFailed)
+    }
+
+    /// Check `msg` was signed by `sender`, then AES-decrypt it with `shared_secret`.
+    fn verify_and_decrypt(
+        msg: &EncryptedMessage<K>,
+        shared_secret: &SharedSecret,
+        sender: &Public<K, S>,
+    ) -> Result<Vec<u8>, CryptoError> {
+        let aes_ciphertext = S::open(&msg.signed_ciphertext, sender.signing())?;
+
+        Aes256Gcm::new_from_slice(shared_secret)
+            .map_err(|_| CryptoError::DecryptionFailed)?
+            .decrypt(Nonce::from_slice(&msg.nonce), aes_ciphertext.as_ref())
+            .map_err(|_| CryptoError::DecryptionFailed)
+    }
+}
+
+impl<K: Kem, S: Dsa> TryToBytes for KeyPair<K, S> {
+    fn to_bytes(&self) -> Result<Vec<u8>, CryptoError> {
+        let mut buf = self.public.to_bytes()?;
+        buf.extend_from_slice(&self.secret.to_bytes()?);
+        Ok(buf)
+    }
+}
+
+impl<K: Kem, S: Dsa> TryFromBytes for KeyPair<K, S> {
+    fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() != Self::SIZE {
+            return Err(CryptoError::DeserialisationFailed);
+        }
+        let (public, secret) = bytes.split_at(Public::<K, S>::SIZE);
+        Ok(Self {
+            public: Public::from_bytes(public)?,
+            secret: Secret::from_bytes(secret)?,
+        })
+    }
+}
+
+impl<K: Kem, S: Dsa> Serialize for KeyPair<K, S> {
+    fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+        serialize_bytes(self, serializer)
+    }
+}
+
+impl<'de, K: Kem, S: Dsa> Deserialize<'de> for KeyPair<K, S> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_bytes(deserializer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheme::{MlDsa44, MlDsa65, MlKem512, MlKem768};
+
+    fn round_trip<K: Kem, S: Dsa>() {
+        let alice = KeyPair::<K, S>::generate().unwrap();
+        let bob = KeyPair::<K, S>::generate().unwrap();
+        let plaintext = b"correct horse battery staple";
+
+        let (msg, secret) = alice.encrypt_raw(plaintext, &bob.public).unwrap();
+        assert_eq!(msg.kem_ciphertext.len(), K::CIPHERTEXT_BYTES);
+
+        // Over the wire and back.
+        let msg = EncryptedMessage::<K>::from_bytes(&msg.to_bytes().unwrap()).unwrap();
+        assert_eq!(bob.decrypt_raw(&msg, &alice.public).unwrap(), plaintext);
+
+        // Same message, decrypted with the shared secret instead of the KEM.
+        let decrypted: Vec<u8> = bob
+            .decrypt_with_secret(&msg, &secret, &alice.public)
+            .unwrap();
+        assert_eq!(decrypted, plaintext);
+
+        // Signature from the wrong sender is rejected.
+        let mallory = KeyPair::<K, S>::generate().unwrap();
+        assert!(matches!(
+            bob.decrypt_raw(&msg, &mallory.public),
+            Err(CryptoError::VerificationFailed)
+        ));
+    }
+
+    impl TryFromBytes for Vec<u8> {
+        fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+            Ok(bytes.to_vec())
+        }
+    }
+
+    #[test]
+    fn default_schemes_round_trip() {
+        round_trip::<DefaultKem, DefaultDsa>();
+    }
+
+    #[test]
+    fn other_schemes_round_trip() {
+        round_trip::<MlKem512, MlDsa44>();
+        round_trip::<MlKem768, MlDsa65>();
+    }
+
+    #[test]
+    fn keypair_serde_round_trip() {
+        let pair = KeyPair::<DefaultKem, DefaultDsa>::generate().unwrap();
+        let restored =
+            KeyPair::<DefaultKem, DefaultDsa>::from_bytes(&pair.to_bytes().unwrap()).unwrap();
+        assert_eq!(restored.to_bytes().unwrap(), pair.to_bytes().unwrap());
+    }
+
+    #[test]
+    fn truncated_message_is_rejected() {
+        let bytes = vec![0u8; MlKem768::CIPHERTEXT_BYTES + NONCE_BYTES - 1];
+        assert!(EncryptedMessage::<MlKem768>::from_bytes(&bytes).is_err());
     }
 }
