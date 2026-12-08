@@ -58,24 +58,24 @@ impl ApiSession {
                 ApiError::Authenticate
             })?;
 
-        let service = String::from_utf8(cipher.decrypt(&response.service).map_err(|error| {
-            log::error!("Error decrypting service: {error:?}");
-            ApiError::Decryption
-        })?)
-        .unwrap();
-        let username = String::from_utf8(cipher.decrypt(&response.username).map_err(|error| {
-            log::error!("Error decrypting username: {error:?}");
-            ApiError::Decryption
-        })?)
-        .unwrap();
-        let password = String::from_utf8(cipher.decrypt(&response.password).map_err(|error| {
-            log::error!("Error decrypting password: {error:?}");
-            ApiError::Decryption
-        })?)
-        .unwrap();
-        let notes: Option<Vec<String>> = response.notes.map(|note| {
-            note.iter()
-                .filter_map(|note| Some(String::from_utf8(cipher.decrypt(note).ok()?).unwrap()))
+        let decrypt_string = |field: &str, ciphertext: &[u8]| -> Result<String, ApiError> {
+            let plaintext = cipher.decrypt(ciphertext).map_err(|error| {
+                log::error!("Error decrypting {field}: {error:?}");
+                ApiError::Decryption
+            })?;
+            String::from_utf8(plaintext).map_err(|error| {
+                log::error!("Decrypted {field} is not valid UTF-8: {error}");
+                ApiError::Decryption
+            })
+        };
+
+        let service = decrypt_string("service", &response.service)?;
+        let username = decrypt_string("username", &response.username)?;
+        let password = decrypt_string("password", &response.password)?;
+        let notes: Option<Vec<String>> = response.notes.map(|notes| {
+            notes
+                .iter()
+                .filter_map(|note| decrypt_string("note", note).ok())
                 .collect()
         });
 

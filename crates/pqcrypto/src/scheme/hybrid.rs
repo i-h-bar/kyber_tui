@@ -55,7 +55,7 @@ fn combine(
     ct_b: &[u8],
     pk_a: &[u8],
     pk_b: &[u8],
-) -> SharedSecret {
+) -> Result<SharedSecret, hkdf::InvalidLength> {
     hkdf_sha384(HYBRID_KEM_LABEL, &[ss_a, ss_b, ct_a, ct_b, pk_a, pk_b])
 }
 
@@ -111,7 +111,8 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
             &ct_b,
             &A::public_key_to_bytes(&pk.0),
             &B::public_key_to_bytes(&pk.1),
-        );
+        )
+        .map_err(|_| CryptoError::EncapsulationFailed)?;
         let mut ciphertext = ct_a;
         ciphertext.extend_from_slice(&ct_b);
         Ok((shared_secret, ciphertext))
@@ -131,14 +132,8 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
 
         let ss_a = Zeroizing::new(A::decapsulate(ct_a, &sk.a)?);
         let ss_b = Zeroizing::new(B::decapsulate(ct_b, &sk.b)?);
-        Ok(combine(
-            ss_a.as_slice(),
-            ss_b.as_slice(),
-            ct_a,
-            ct_b,
-            pk_a,
-            pk_b,
-        ))
+        combine(ss_a.as_slice(), ss_b.as_slice(), ct_a, ct_b, pk_a, pk_b)
+            .map_err(|_| CryptoError::DecapsulationFailed)
     }
 
     fn public_key_to_bytes(pk: &Self::PublicKey) -> Vec<u8> {
@@ -220,7 +215,7 @@ mod tests {
         assert_not_key(&H::decapsulate(&new_mlkem, &sk), &ss1);
 
         // ML-KEM's implicit rejection: a tampered half still decapsulates, to another key.
-        let mut flipped = ct1.clone();
+        let mut flipped = ct1;
         flipped[split] ^= 1;
         assert_ne!(H::decapsulate(&flipped, &sk).unwrap(), ss1);
     }
@@ -228,7 +223,8 @@ mod tests {
     #[test]
     fn combiner_binds_every_input() {
         let base: [Vec<u8>; 6] = std::array::from_fn(|i| vec![u8::try_from(i).unwrap(); 8]);
-        let combined = |p: &[Vec<u8>; 6]| combine(&p[0], &p[1], &p[2], &p[3], &p[4], &p[5]);
+        let combined =
+            |p: &[Vec<u8>; 6]| combine(&p[0], &p[1], &p[2], &p[3], &p[4], &p[5]).unwrap();
         let expected = combined(&base);
         for i in 0..6 {
             let mut modified = base.clone();
@@ -241,7 +237,7 @@ mod tests {
     fn malformed_ciphertext_is_an_error() {
         let (pk, sk) = H::keypair().unwrap();
         let (_, ct) = H::encapsulate(&pk).unwrap();
-        let mut bad_point = ct.clone();
+        let mut bad_point = ct;
         bad_point[0] = 0x00;
         for bytes in [
             vec![],

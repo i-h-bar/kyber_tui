@@ -53,7 +53,7 @@ impl<K: Kem, S: Dsa> KeyPair<K, S> {
         let (kem_public, kem_secret) = K::keypair()?;
         let (sign_public, sign_secret) = S::keypair()?;
 
-        Ok(KeyPair {
+        Ok(Self {
             public: Public::new(kem_public, sign_public),
             secret: Secret::new(kem_secret, sign_secret),
         })
@@ -296,7 +296,7 @@ mod tests {
         }
 
         // A signature with no ciphertext behind it is rejected, not a panic.
-        let mut truncated = msg.clone();
+        let mut truncated = msg;
         truncated
             .signed_ciphertext
             .truncate(DefaultDsa::SIGNATURE_BYTES - 1);

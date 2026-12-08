@@ -85,7 +85,7 @@ impl ApiSession {
     }
 
     pub async fn authed(username: String, password: String) -> Result<Self, ApiError> {
-        let mut session = ApiSession::handshake().await?;
+        let mut session = Self::handshake().await?;
         if session.authenticate(username, password).await? {
             Ok(session)
         } else {
@@ -94,7 +94,7 @@ impl ApiSession {
     }
 
     #[must_use]
-    pub(crate) fn id(&self) -> &Uuid {
+    pub(crate) const fn id(&self) -> &Uuid {
         &self.session_id
     }
 }

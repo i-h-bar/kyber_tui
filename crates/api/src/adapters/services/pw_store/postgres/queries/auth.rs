@@ -7,7 +7,7 @@ pub const GET_AUTH_CREDENTIALS: &str =
 
 impl FromRow<'_, PgRow> for AuthCredentials {
     fn from_row(row: &'_ PgRow) -> Result<Self, Error> {
-        Ok(AuthCredentials {
+        Ok(Self {
             id: row.try_get("id")?,
             pw_hash: row.try_get("pw_hash")?,
         })

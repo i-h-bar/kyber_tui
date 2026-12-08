@@ -7,15 +7,14 @@ use crate::api::ApiSession;
 use crate::api::add::NewCredential;
 use dotenv::dotenv;
 use std::env;
+use std::error::Error;
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn Error>> {
     dotenv().ok();
 
     let mut session =
-        ApiSession::authed("Other Username".to_string(), env::var("PASSWORD").unwrap())
-            .await
-            .unwrap();
+        ApiSession::authed("Other Username".to_string(), env::var("PASSWORD")?).await?;
     let credential = NewCredential {
         service: "FakeService".to_string(),
         username: "FakeUsername".to_string(),
@@ -28,8 +27,8 @@ async fn main() {
     };
     let credential_1 = session
         .get_credential_from_service(credential.service.clone())
-        .await
-        .unwrap();
+        .await?;
 
     println!("Credential {credential_1:?}");
+    Ok(())
 }

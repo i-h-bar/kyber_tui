@@ -5,6 +5,7 @@ use crate::adapters::services::pw_store::postgres::queries::credentials::{
 };
 use crate::adapters::services::pw_store::postgres::queries::notes::UPSERT_NOTE;
 use crate::domain::errors::routes::DomainError;
+use crate::domain::errors::startup::{StartupError, required_env};
 use crate::ports::services::pw_store::{
     AuthCredentials, CreateUser, CredentialIn, CredentialOut, PWStore,
 };
@@ -22,33 +23,33 @@ pub struct Postgres {
 
 #[async_trait]
 impl PWStore for Postgres {
-    async fn create() -> Self {
-        let user = env::var("POSTGRES_USER").expect("POSTGRES_USER wasn't in env vars");
-        let password = env::var("POSTGRES_PW").expect("POSTGRES_PW wasn't in env vars");
-        let db = env::var("POSTGRES_DB").expect("POSTGRES_DB wasn't in env vars");
+    async fn create() -> Result<Self, StartupError> {
+        let user = required_env("POSTGRES_USER")?;
+        let password = required_env("POSTGRES_PW")?;
+        let db = required_env("POSTGRES_DB")?;
         let host = env::var("POSTGRES_HOST").unwrap_or_else(|_| "localhost:5432".to_string());
         let uri = format!("postgresql://{user}:{password}@{host}/{db}");
 
         let pool = PgPoolOptions::new()
             .max_connections(5)
             .connect(&uri)
-            .await
-            .expect("Failed Postgres connection");
+            .await?;
 
-        Self { pool }
+        Ok(Self { pool })
     }
 
     async fn create_user(&self, user_info: CreateUser) -> Result<Uuid, DomainError> {
-        match sqlx::query(CREATE_USER)
+        sqlx::query(CREATE_USER)
             .bind(user_info.id)
             .bind(user_info.username)
             .bind(user_info.hashed_pw)
             .fetch_one(&self.pool)
             .await
-        {
-            Ok(row) => Ok(row.get("id")),
-            Err(_) => Err(DomainError::Generic("Unable to create user".to_string())),
-        }
+            .and_then(|row| row.try_get("id"))
+            .map_err(|error| {
+                log::warn!("Failed to create user {error}");
+                DomainError::Generic("Unable to create user".to_string())
+            })
     }
 
     async fn get_auth_credentials(&self, username: &str) -> Result<AuthCredentials, DomainError> {

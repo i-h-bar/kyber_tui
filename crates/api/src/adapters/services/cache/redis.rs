@@ -1,10 +1,10 @@
 use crate::domain::errors::routes::DomainError;
+use crate::domain::errors::startup::{StartupError, required_env};
 use crate::domain::session::Session;
 use crate::ports::services::cache::Cache;
 use async_trait::async_trait;
 use redis::aio::MultiplexedConnection;
 use redis::{AsyncCommands, Client, SetExpiry, SetOptions};
-use std::env;
 use uuid::Uuid;
 
 pub struct RedisCache {
@@ -15,14 +15,11 @@ impl RedisCache {}
 
 #[async_trait]
 impl Cache for RedisCache {
-    async fn create() -> Self {
-        let url = env::var("REDIS_URL").expect("REDIS_URL must be set");
-        let client = Client::open(url).expect("Failed to open redis client");
-        let connection = client
-            .get_multiplexed_async_connection()
-            .await
-            .expect("Failed to connect to Redis");
-        Self { connection }
+    async fn create() -> Result<Self, StartupError> {
+        let url = required_env("REDIS_URL")?;
+        let client = Client::open(url)?;
+        let connection = client.get_multiplexed_async_connection().await?;
+        Ok(Self { connection })
     }
     async fn save_session(&self, session: &Session) -> Result<(), DomainError> {
         let session_str = serde_json::to_string(&session).map_err(|error| {

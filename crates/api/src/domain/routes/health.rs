@@ -7,8 +7,11 @@ where
     C: Cache + Send + Sync,
     PW: PWStore + Send + Sync,
 {
-    #[allow(clippy::unused_async)]
-    pub async fn health(&self) -> &str {
+    #[expect(
+        clippy::unused_self,
+        reason = "placeholder until health checks cache and db"
+    )]
+    pub const fn health(&self) -> &'static str {
         "Ready"
     }
 }

@@ -29,7 +29,7 @@ impl FromRow<'_, PgRow> for CredentialOut {
         let notes: Vec<Vec<u8>> = row.try_get("notes")?;
         let notes = if notes.is_empty() { None } else { Some(notes) };
 
-        Ok(CredentialOut {
+        Ok(Self {
             id: row.try_get("id")?,
             service: row.try_get("service")?,
             username: row.try_get("username")?,

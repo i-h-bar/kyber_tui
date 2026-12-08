@@ -1,4 +1,5 @@
 use crate::domain::errors::routes::DomainError;
+use crate::domain::errors::startup::StartupError;
 use async_trait::async_trait;
 use uuid::Uuid;
 
@@ -38,7 +39,9 @@ pub struct CredentialOut {
 
 #[async_trait]
 pub trait PWStore {
-    async fn create() -> Self;
+    async fn create() -> Result<Self, StartupError>
+    where
+        Self: Sized;
     async fn create_user(&self, user_info: CreateUser) -> Result<Uuid, DomainError>;
     async fn get_auth_credentials(&self, username: &str) -> Result<AuthCredentials, DomainError>;
     async fn upsert_credential(&self, credential: &CredentialIn) -> Result<(), DomainError>;

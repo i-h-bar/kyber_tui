@@ -1,3 +1,4 @@
+use crate::domain::errors::startup::{StartupError, required_env};
 use crate::ports::services::cache::Cache;
 use crate::ports::services::pw_store::PWStore;
 
@@ -22,16 +23,13 @@ where
     C: Cache + Send + Sync,
     PW: PWStore + Send + Sync,
 {
-    pub(crate) fn new(cache: C, pw_store: PW) -> Self {
-        let root_secret = std::env::var("ROOT_SECRET")
-            .expect("Root secret not found")
-            .as_bytes()
-            .to_vec();
+    pub(crate) fn new(cache: C, pw_store: PW) -> Result<Self, StartupError> {
+        let root_secret = required_env("ROOT_SECRET")?.into_bytes();
 
-        Self {
+        Ok(Self {
             cache,
             pw_store,
             root_secret,
-        }
+        })
     }
 }

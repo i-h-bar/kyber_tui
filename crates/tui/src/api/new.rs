@@ -33,7 +33,10 @@ impl ApiSession {
 
         let response: NewUserResponse = response
             .get_message(&self.key_pair, &self.server_public_key)
-            .unwrap();
+            .map_err(|error| {
+                log::error!("Error decrypting create user response {error}");
+                ApiError::Decryption
+            })?;
 
         Ok(response.success)
     }

@@ -5,7 +5,6 @@ use contracts::token::AuthToken;
 use contracts::{GenericRequest, GenericResponse};
 use pqcrypto::sym::Symmetric;
 use pqcrypto::sym::aes::AesCipher;
-use serde::Deserialize;
 
 #[derive(Debug)]
 pub struct NewCredential {

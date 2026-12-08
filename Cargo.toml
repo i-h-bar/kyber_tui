@@ -8,8 +8,19 @@ members =[
 resolver = "2"
 
 [workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
 missing_errors_doc = "allow"
+
+# No panics in non-test code
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+panic_in_result_fn = "deny"
 
 [workspace.dependencies]
 pqcrypto = { path= "crates/pqcrypto" }

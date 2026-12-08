@@ -46,7 +46,7 @@ fn decode(bytes: &[u8]) -> Option<PublicKey> {
     PublicKey::from_sec1_bytes(bytes).ok()
 }
 
-fn derive(dh: &[u8], enc: &[u8], pk_r: &[u8]) -> SharedSecret {
+fn derive(dh: &[u8], enc: &[u8], pk_r: &[u8]) -> Result<SharedSecret, hkdf::InvalidLength> {
     hkdf_sha384(P384_KEM_LABEL, &[dh, enc, pk_r])
 }
 
@@ -74,18 +74,16 @@ impl Kem for P384 {
             EphemeralSecret::try_generate().map_err(|_| CryptoError::EncapsulationFailed)?;
         let enc = encode(&ephemeral.public_key());
         let dh = ephemeral.diffie_hellman(pk);
-        let shared_secret = derive(dh.raw_secret_bytes(), &enc, &encode(pk));
+        let shared_secret = derive(dh.raw_secret_bytes(), &enc, &encode(pk))
+            .map_err(|_| CryptoError::EncapsulationFailed)?;
         Ok((shared_secret, enc.into_vec()))
     }
 
     fn decapsulate(ciphertext: &[u8], sk: &Self::SecretKey) -> Result<SharedSecret, CryptoError> {
         let ephemeral = decode(ciphertext).ok_or(CryptoError::DecapsulationFailed)?;
         let dh = sk.secret.diffie_hellman(&ephemeral);
-        Ok(derive(
-            dh.raw_secret_bytes(),
-            ciphertext,
-            &encode(&sk.public),
-        ))
+        derive(dh.raw_secret_bytes(), ciphertext, &encode(&sk.public))
+            .map_err(|_| CryptoError::DecapsulationFailed)
     }
 
     fn public_key_to_bytes(pk: &Self::PublicKey) -> Vec<u8> {
@@ -168,7 +166,7 @@ mod tests {
         assert_eq!(compressed.len(), 49);
         let mut wrong_prefix = valid.clone();
         wrong_prefix[0] = 0x02;
-        let mut off_curve = valid.clone();
+        let mut off_curve = valid;
         off_curve[96] ^= 1;
 
         for bytes in [
