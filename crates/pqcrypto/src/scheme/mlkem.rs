@@ -5,6 +5,7 @@ use ml_kem::{
     Decapsulate, DecapsulationKey, Encapsulate, EncapsulationKey, Generate, KeyExport, KeyInit,
     KeySizeUser, TryKeyInit,
 };
+use zeroize::Zeroizing;
 
 macro_rules! ml_kem {
     ($name:ident, $params:ty, $doc:literal) => {
@@ -30,6 +31,10 @@ macro_rules! ml_kem {
                 Ok((sk.encapsulation_key().clone(), sk))
             }
 
+            fn public_key(sk: &Self::SecretKey) -> Self::PublicKey {
+                sk.encapsulation_key().clone()
+            }
+
             fn encapsulate(pk: &Self::PublicKey) -> Result<(SharedSecret, Vec<u8>), CryptoError> {
                 let (ciphertext, shared_secret) = pk.encapsulate();
                 Ok((shared_secret.into(), ciphertext.to_vec()))
@@ -53,8 +58,9 @@ macro_rules! ml_kem {
                     .map_err(|_| CryptoError::DeserialisationFailed)
             }
 
-            fn secret_key_to_bytes(sk: &Self::SecretKey) -> Vec<u8> {
-                sk.to_bytes().to_vec()
+            fn secret_key_to_bytes(sk: &Self::SecretKey) -> Zeroizing<Vec<u8>> {
+                let seed = Zeroizing::new(sk.to_bytes());
+                Zeroizing::new(seed.to_vec())
             }
 
             fn secret_key_from_bytes(bytes: &[u8]) -> Result<Self::SecretKey, CryptoError> {
