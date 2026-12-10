@@ -1,15 +1,16 @@
 use crate::asym::public::Public;
 use crate::asym::secret::Secret;
 use crate::scheme::{DefaultDsa, DefaultKem, Dsa, Kem, SharedSecret};
-use crate::traits::{TryFromBytes, TryToBytes, deserialize_bytes, serialize_bytes};
+use crate::traits::{TryFromBytes, TryToBytes, deserialize_secret_bytes};
 use crate::{EncryptedMessage, NONCE_BYTES};
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{Aead, OsRng};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
-/// FIPS 204 context string for signatures over an [`EncryptedMessage`].
+/// Signature context string (FIPS 204 style) for signatures over an [`EncryptedMessage`].
 ///
 /// Domain-separates these signatures from any other signature made with the
 /// same key. Bump the version if the signed layout changes.
@@ -31,6 +32,8 @@ pub enum CryptoError {
     SigningFailed,
     #[error("signature verification failed")]
     VerificationFailed,
+    #[error("context string longer than the scheme allows")]
+    InvalidContext,
     #[error("deserialization failed")]
     DeserialisationFailed,
     #[error("serialization failed")]
@@ -171,10 +174,16 @@ fn signed_transcript(kem_ciphertext: &[u8], nonce: &[u8], aes_ciphertext: &[u8])
     [kem_ciphertext, nonce, aes_ciphertext].concat()
 }
 
-impl<K: Kem, S: Dsa> TryToBytes for KeyPair<K, S> {
-    fn to_bytes(&self) -> Result<Vec<u8>, CryptoError> {
-        let mut buf = self.public.to_bytes()?;
-        buf.extend_from_slice(&self.secret.to_bytes()?);
+impl<K: Kem, S: Dsa> KeyPair<K, S> {
+    /// Serialise as `public || secret`.
+    ///
+    /// Not [`TryToBytes`]: the bytes hold the secret keys, so they are wiped
+    /// on drop. The buffer has exact capacity, so building it never
+    /// reallocates and leaves an unwiped copy behind.
+    pub fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        let mut buf = Zeroizing::new(Vec::with_capacity(Self::SIZE));
+        buf.extend_from_slice(&self.public.to_bytes()?);
+        buf.extend_from_slice(&self.secret.to_bytes());
         Ok(buf)
     }
 }
@@ -184,23 +193,32 @@ impl<K: Kem, S: Dsa> TryFromBytes for KeyPair<K, S> {
         if bytes.len() != Self::SIZE {
             return Err(CryptoError::DeserialisationFailed);
         }
-        let (public, secret) = bytes.split_at(Public::<K, S>::SIZE);
+        let (public, secret) = bytes
+            .split_at_checked(Public::<K, S>::SIZE)
+            .ok_or(CryptoError::DeserialisationFailed)?;
+        let secret = Secret::<K, S>::from_bytes(secret)?;
+        // The stored public half must belong to the secret half, or this pair
+        // would advertise keys its signatures and ciphertexts don't match.
+        let derived = Public::new(K::public_key(secret.kem()), S::public_key(secret.signing()));
+        if derived.to_bytes()? != public {
+            return Err(CryptoError::DeserialisationFailed);
+        }
         Ok(Self {
-            public: Public::from_bytes(public)?,
-            secret: Secret::from_bytes(secret)?,
+            public: derived,
+            secret,
         })
     }
 }
 
 impl<K: Kem, S: Dsa> Serialize for KeyPair<K, S> {
     fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
-        serialize_bytes(self, serializer)
+        serializer.serialize_bytes(&self.to_bytes().map_err(ser::Error::custom)?)
     }
 }
 
 impl<'de, K: Kem, S: Dsa> Deserialize<'de> for KeyPair<K, S> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserialize_bytes(deserializer)
+        deserialize_secret_bytes(deserializer)
     }
 }
 
@@ -301,6 +319,40 @@ mod tests {
             .signed_ciphertext
             .truncate(DefaultDsa::SIGNATURE_BYTES - 1);
         assert!(bob.decrypt_raw(&truncated, &alice.public).is_err());
+    }
+
+    /// Serialised secrets are wiped on drop, and sized exactly so building
+    /// them never reallocates and leaves an unwiped copy behind.
+    #[test]
+    fn serialised_secrets_are_zeroizing() {
+        type P = KeyPair<DefaultKem, DefaultDsa>;
+        let pair = P::generate().unwrap();
+        let bytes: Zeroizing<Vec<u8>> = pair.to_bytes().unwrap();
+        assert_eq!(bytes.capacity(), P::SIZE);
+        let secret: Zeroizing<Vec<u8>> = pair.secret.to_bytes();
+        assert_eq!(secret.capacity(), Secret::<DefaultKem, DefaultDsa>::SIZE);
+    }
+
+    /// A stored public half that doesn't belong to the secret half is
+    /// rejected on load, rather than producing signatures nobody can verify.
+    #[test]
+    fn mismatched_public_and_secret_halves_rejected() {
+        type P = KeyPair<DefaultKem, DefaultDsa>;
+        let a = P::generate().unwrap().to_bytes().unwrap();
+        let b = P::generate().unwrap().to_bytes().unwrap();
+        let public = Public::<DefaultKem, DefaultDsa>::SIZE;
+        let kem = DefaultKem::PUBLIC_KEY_BYTES;
+
+        let whole_public = [&b[..public], &a[public..]].concat();
+        let kem_public = [&b[..kem], &a[kem..]].concat();
+        let signing_public = [&a[..kem], &b[kem..public], &a[public..]].concat();
+        for bytes in [whole_public, kem_public, signing_public] {
+            assert!(matches!(
+                P::from_bytes(&bytes),
+                Err(CryptoError::DeserialisationFailed)
+            ));
+        }
+        P::from_bytes(&a).unwrap();
     }
 
     #[test]

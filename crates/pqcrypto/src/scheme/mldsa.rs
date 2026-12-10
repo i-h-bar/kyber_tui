@@ -6,6 +6,7 @@ use ml_dsa::{
     EncodedSignature, Generate, KeyExport, KeyInit, KeySizeUser, Signature, SigningKey,
     VerifyingKey,
 };
+use zeroize::Zeroizing;
 
 macro_rules! ml_dsa {
     ($name:ident, $params:ty, $doc:literal) => {
@@ -34,6 +35,10 @@ macro_rules! ml_dsa {
                 Ok((sk.verifying_key(), sk))
             }
 
+            fn public_key(sk: &Self::SecretKey) -> Self::PublicKey {
+                sk.verifying_key()
+            }
+
             /// FIPS 204 caps context strings at 255 bytes.
             const MAX_CONTEXT_BYTES: usize = 255;
 
@@ -42,6 +47,9 @@ macro_rules! ml_dsa {
                 context: &[u8],
                 sk: &Self::SecretKey,
             ) -> Result<Vec<u8>, CryptoError> {
+                if context.len() > Self::MAX_CONTEXT_BYTES {
+                    return Err(CryptoError::InvalidContext);
+                }
                 let signature: Signature<$params> = sk
                     .expanded_key()
                     .sign_randomized(message, context, &mut SysRng)
@@ -55,9 +63,11 @@ macro_rules! ml_dsa {
                 signature: &[u8],
                 pk: &Self::PublicKey,
             ) -> Result<(), CryptoError> {
+                if context.len() > Self::MAX_CONTEXT_BYTES {
+                    return Err(CryptoError::InvalidContext);
+                }
                 let signature = Signature::<$params>::try_from(signature)
                     .map_err(|_| CryptoError::VerificationFailed)?;
-                // Also returns false for a context over 255 bytes.
                 if pk.verify_with_context(message, context, &signature) {
                     Ok(())
                 } else {
@@ -74,8 +84,9 @@ macro_rules! ml_dsa {
                     .map_err(|_| CryptoError::DeserialisationFailed)
             }
 
-            fn secret_key_to_bytes(sk: &Self::SecretKey) -> Vec<u8> {
-                sk.to_bytes().to_vec()
+            fn secret_key_to_bytes(sk: &Self::SecretKey) -> Zeroizing<Vec<u8>> {
+                let seed = Zeroizing::new(sk.to_bytes());
+                Zeroizing::new(seed.to_vec())
             }
 
             fn secret_key_from_bytes(bytes: &[u8]) -> Result<Self::SecretKey, CryptoError> {

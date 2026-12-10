@@ -1,7 +1,8 @@
 use crate::asym::CryptoError;
 use crate::scheme::{DefaultDsa, DefaultKem, Dsa, Kem};
-use crate::traits::{TryFromBytes, TryToBytes, deserialize_bytes, serialize_bytes};
+use crate::traits::{TryFromBytes, deserialize_secret_bytes};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use zeroize::Zeroizing;
 
 /// Secret half of a [`KeyPair`](crate::asym::KeyPair).
 ///
@@ -35,12 +36,18 @@ impl<K: Kem, S: Dsa> Secret<K, S> {
     }
 }
 
-impl<K: Kem, S: Dsa> TryToBytes for Secret<K, S> {
-    fn to_bytes(&self) -> Result<Vec<u8>, CryptoError> {
-        let mut buf = Vec::with_capacity(Self::SIZE);
+impl<K: Kem, S: Dsa> Secret<K, S> {
+    /// Serialise as `kem_secret_key || signing_secret_key`.
+    ///
+    /// Not [`TryToBytes`](crate::traits::TryToBytes): the bytes are wiped on
+    /// drop. The buffer has exact capacity, so building it never reallocates
+    /// and leaves an unwiped copy behind.
+    #[must_use]
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut buf = Zeroizing::new(Vec::with_capacity(Self::SIZE));
         buf.extend_from_slice(&K::secret_key_to_bytes(&self.kem));
         buf.extend_from_slice(&S::secret_key_to_bytes(&self.signing));
-        Ok(buf)
+        buf
     }
 }
 
@@ -59,12 +66,12 @@ impl<K: Kem, S: Dsa> TryFromBytes for Secret<K, S> {
 
 impl<K: Kem, S: Dsa> Serialize for Secret<K, S> {
     fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
-        serialize_bytes(self, serializer)
+        serializer.serialize_bytes(&self.to_bytes())
     }
 }
 
 impl<'de, K: Kem, S: Dsa> Deserialize<'de> for Secret<K, S> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserialize_bytes(deserializer)
+        deserialize_secret_bytes(deserializer)
     }
 }
